@@ -1,0 +1,21 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Mise en Place</title>
+    <!--
+      Grafana Faro Web SDK.
+      Only activates at runtime if VITE_FARO_URL was set at build time.
+      Safe to leave in — no data is sent if the URL is absent.
+    -->
+    <script
+      src="https://unpkg.com/@grafana/faro-web-sdk@latest/dist/bundle/faro-web-sdk.iife.js"
+      async
+    ></script>
+  </head>
+  <body>
+    <div id="root"></div>
+    <script type="module" src="/src/main.jsx"></script>
+  </body>
+</html>

@@ -1,0 +1,241 @@
+---
+# ── Namespace ─────────────────────────────────────────────────────────────────
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: mise-en-place
+
+---
+# ── Secret — API key ──────────────────────────────────────────────────────────
+# Create this manually — don't commit your real key:
+#   kubectl create secret generic mise-en-place-secrets \
+#     --namespace mise-en-place \
+#     --from-literal=ANTHROPIC_API_KEY=sk-ant-...
+#
+# The manifest below is a placeholder. Replace REPLACE_ME or use the
+# kubectl command above and delete this block.
+apiVersion: v1
+kind: Secret
+metadata:
+  name: mise-en-place-secrets
+  namespace: mise-en-place
+type: Opaque
+stringData:
+  ANTHROPIC_API_KEY: "REPLACE_ME"
+  # Leave blank if using ollama provider
+  OTEL_AUTH_TOKEN: ""
+  # Bearer token for Grafana Cloud OTLP endpoint — leave blank for local/unauthenticated
+
+---
+# ── PVC — SQLite database ─────────────────────────────────────────────────────
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: mise-en-place-db
+  namespace: mise-en-place
+spec:
+  accessModes:
+    - ReadWriteOnce
+  storageClassName: longhorn
+  resources:
+    requests:
+      storage: 1Gi
+
+---
+# ── Deployment — backend (Express + SQLite) ───────────────────────────────────
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: mise-en-place-api
+  namespace: mise-en-place
+  labels:
+    app: mise-en-place-api
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: mise-en-place-api
+  template:
+    metadata:
+      labels:
+        app: mise-en-place-api
+    spec:
+      containers:
+        - name: api
+          image: your-registry/mise-en-place-api:latest
+          ports:
+            - containerPort: 3001
+          env:
+            - name: PORT
+              value: "3001"
+            - name: DB_PATH
+              value: /data/recipes.db
+            # ── AI Provider ───────────────────────────────────────────────────
+            # Tier 1 (Anthropic): best quality, use while developing new recipes
+            #   AI_PROVIDER=anthropic, ANTHROPIC_MODEL=claude-sonnet-4-20250514
+            # Tier 2 (Ollama cloud): near-Anthropic quality, lower cost
+            #   AI_PROVIDER=ollama, OLLAMA_MODEL=qwen3.5:cloud
+            # Tier 3 (local 35B): free, runs on your RTX 3090s
+            #   AI_PROVIDER=ollama, OLLAMA_MODEL=qwen3.5:35b
+            # Tier 4 (local 9B): fastest, fine for simple conversations
+            #   AI_PROVIDER=ollama, OLLAMA_MODEL=qwen3.5:9b
+            #
+            # To switch tiers: edit AI_PROVIDER + OLLAMA_MODEL below, then:
+            #   kubectl rollout restart deployment/mise-en-place-api -n mise-en-place
+            - name: AI_PROVIDER
+              value: "anthropic"
+            - name: ANTHROPIC_MODEL
+              value: "claude-sonnet-4-20250514"
+            - name: ANTHROPIC_API_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: mise-en-place-secrets
+                  key: ANTHROPIC_API_KEY
+            - name: OLLAMA_BASE_URL
+              value: "http://ollama.ollama-system.svc.cluster.local:11434"
+            - name: OLLAMA_MODEL
+              value: "qwen3.5:cloud"
+            # ── OpenTelemetry ────────────────────────────────────────────────
+            # Leave OTEL_EXPORTER_OTLP_ENDPOINT blank/absent to disable tracing.
+            # For Grafana Cloud: https://otlp-gateway-prod-ca-east-0.grafana.net/otlp
+            # For local LGTM stack: http://tempo.srclos.zone:4318
+            - name: OTEL_EXPORTER_OTLP_ENDPOINT
+              value: ""
+            - name: OTEL_AUTH_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: mise-en-place-secrets
+                  key: OTEL_AUTH_TOKEN
+                  optional: true
+            - name: OTEL_SERVICE_NAME
+              value: "mise-en-place-api"
+          volumeMounts:
+            - name: db-storage
+              mountPath: /data
+          resources:
+            requests:
+              cpu: 50m
+              memory: 128Mi
+            limits:
+              cpu: 500m
+              memory: 256Mi
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: 3001
+            initialDelaySeconds: 5
+            periodSeconds: 10
+          livenessProbe:
+            httpGet:
+              path: /health
+              port: 3001
+            initialDelaySeconds: 10
+            periodSeconds: 30
+      volumes:
+        - name: db-storage
+          persistentVolumeClaim:
+            claimName: mise-en-place-db
+
+---
+# ── Service — backend ─────────────────────────────────────────────────────────
+apiVersion: v1
+kind: Service
+metadata:
+  name: mise-en-place-api
+  namespace: mise-en-place
+spec:
+  selector:
+    app: mise-en-place-api
+  ports:
+    - port: 3001
+      targetPort: 3001
+
+---
+# ── Deployment — frontend (nginx) ─────────────────────────────────────────────
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: mise-en-place
+  namespace: mise-en-place
+  labels:
+    app: mise-en-place
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app: mise-en-place
+  template:
+    metadata:
+      labels:
+        app: mise-en-place
+    spec:
+      containers:
+        # NOTE: Faro URL is baked in at image build time with --build-arg VITE_FARO_URL=...
+        # docker build --build-arg VITE_FARO_URL=https://faro-collector.../collect/... ./frontend
+        - name: frontend
+          image: your-registry/mise-en-place-frontend:latest
+          ports:
+            - containerPort: 80
+          resources:
+            requests:
+              cpu: 50m
+              memory: 64Mi
+            limits:
+              cpu: 200m
+              memory: 128Mi
+          readinessProbe:
+            httpGet:
+              path: /
+              port: 80
+            initialDelaySeconds: 5
+            periodSeconds: 10
+
+---
+# ── Service — frontend ────────────────────────────────────────────────────────
+apiVersion: v1
+kind: Service
+metadata:
+  name: mise-en-place
+  namespace: mise-en-place
+spec:
+  selector:
+    app: mise-en-place
+  ports:
+    - port: 80
+      targetPort: 80
+
+---
+# ── Ingress ───────────────────────────────────────────────────────────────────
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: mise-en-place
+  namespace: mise-en-place
+  annotations:
+    cert-manager.io/cluster-issuer: letsencrypt-production
+    external-dns.alpha.kubernetes.io/hostname: recipes.srclos.zone
+    external-dns.alpha.kubernetes.io/cloudflare-proxied: "false"
+spec:
+  ingressClassName: nginx
+  tls:
+    - hosts:
+        - recipes.srclos.zone
+      secretName: mise-en-place-tls
+  rules:
+    - host: recipes.srclos.zone
+      http:
+        paths:
+          - path: /api
+            pathType: Prefix
+            backend:
+              service:
+                name: mise-en-place-api
+                port:
+                  number: 3001
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: mise-en-place
+                port:
+                  number: 80

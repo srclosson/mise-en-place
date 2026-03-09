@@ -1,0 +1,47 @@
+services:
+
+  api:
+    build: ./backend
+    restart: unless-stopped
+    environment:
+      PORT: 3001
+      DB_PATH: /data/recipes.db
+
+      # ── AI Provider ─────────────────────────────────────────────────────────
+      # Tier 1 (Anthropic) | Tier 2-4 (Ollama) — see .env.example
+      AI_PROVIDER: ${AI_PROVIDER:-anthropic}
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+      ANTHROPIC_MODEL: ${ANTHROPIC_MODEL:-claude-sonnet-4-20250514}
+      OLLAMA_BASE_URL: ${OLLAMA_BASE_URL:-http://host.docker.internal:11434}
+      OLLAMA_MODEL: ${OLLAMA_MODEL:-qwen3.5:cloud}
+
+      # ── OpenTelemetry ────────────────────────────────────────────────────────
+      # Leave OTEL_EXPORTER_OTLP_ENDPOINT blank to disable tracing entirely
+      OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT:-}
+      OTEL_AUTH_TOKEN: ${OTEL_AUTH_TOKEN:-}
+      OTEL_SERVICE_NAME: ${OTEL_SERVICE_NAME:-mise-en-place-api}
+
+    volumes:
+      - db-data:/data
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://localhost:3001/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 3
+
+  frontend:
+    build:
+      context: ./frontend
+      args:
+        # Faro URL is baked in at build time — rebuild if you change it
+        VITE_FARO_URL: ${VITE_FARO_URL:-}
+        VITE_FARO_APP_NAME: ${VITE_FARO_APP_NAME:-mise-en-place}
+    restart: unless-stopped
+    ports:
+      - "7180:80"
+    depends_on:
+      api:
+        condition: service_healthy
+
+volumes:
+  db-data:
